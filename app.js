@@ -31,31 +31,44 @@ function shuffled(values, random) {
 }
 
 // Devuelve un arreglo recipients donde recipients[i] es a quien regala
-// participants[i], o null si las exclusiones no dejan repartir.
-// Reglas: nadie se regala a sí mismo, no hay parejas mutuas y se respetan
-// las exclusiones en ambos sentidos.
-export function findAssignment(participants, exclusions = [], random = Math.random, attempts = 20000) {
+// participants[i], o null si las reglas no dejan repartir.
+// Reglas: nadie se regala a sí mismo y se respetan las exclusiones en
+// ambos sentidos. Las parejas mutuas pueden salir por azar, como en un
+// sorteo normal. Si el organizador configuró un ajuste privado, esas dos
+// personas se regalan entre sí y el resto se sortea entre el resto.
+export function findAssignment(participants, exclusions = [], random = Math.random, attempts = 20000, forcedPairs = []) {
   const ids = participants.map((p) => String(p.id ?? p));
   if (ids.length < 3) return null;
   const excluded = new Set(exclusions.map((pair) => exclusionKey(pair.a ?? pair[0], pair.b ?? pair[1])));
 
+  const forced = new Map();
+  for (const pair of forcedPairs || []) {
+    const a = String(pair.a ?? pair[0]);
+    const b = String(pair.b ?? pair[1]);
+    if (a === b || !ids.includes(a) || !ids.includes(b)) return null;
+    if (forced.has(a) || forced.has(b)) return null;
+    if (excluded.has(exclusionKey(a, b))) return null;
+    forced.set(a, b);
+    forced.set(b, a);
+  }
+
+  const remaining = ids.filter((id) => !forced.has(id));
+  if (remaining.length === 1) return null;
+
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const recipients = shuffled(ids, random);
+    const remainingRecipients = shuffled(remaining, random);
+    const byGiver = new Map(forced);
+    remaining.forEach((giver, index) => byGiver.set(giver, remainingRecipients[index]));
+
     let valid = true;
-    for (let i = 0; i < ids.length; i += 1) {
-      const giver = ids[i];
-      const recipient = recipients[i];
+    for (const giver of remaining) {
+      const recipient = byGiver.get(giver);
       if (giver === recipient || excluded.has(exclusionKey(giver, recipient))) {
         valid = false;
         break;
       }
-      const recipientIndex = ids.indexOf(recipient);
-      if (recipients[recipientIndex] === giver) {
-        valid = false;
-        break;
-      }
     }
-    if (valid) return recipients;
+    if (valid) return ids.map((id) => byGiver.get(id));
   }
   return null;
 }
@@ -192,6 +205,14 @@ class SupabaseBackend {
     });
   }
 
+  setForcedPairs(input) {
+    return this.rpc('angelitos_set_forced_pairs', {
+      p_code: input.code,
+      p_organizer_token: input.organizerToken,
+      p_forced_pairs: input.forcedPairs,
+    });
+  }
+
   removeParticipant(input) {
     return this.rpc('angelitos_remove_participant', {
       p_code: input.code,
@@ -289,6 +310,7 @@ class DemoBackend {
       status: 'open',
       participants: [],
       exclusions: [],
+      forcedPairs: [],
       assignments: {},
     };
     this.write(data);
@@ -343,7 +365,7 @@ class DemoBackend {
   async organizerState(input) {
     const group = this.groupOrThrow(this.read(), input.code);
     await this.verifyOrganizer(group, input.organizerToken);
-    return { exclusions: group.exclusions };
+    return { exclusions: group.exclusions, forcedPairs: group.forcedPairs || [] };
   }
 
   async setExclusions(input) {
@@ -352,6 +374,16 @@ class DemoBackend {
     await this.verifyOrganizer(group, input.organizerToken);
     if (group.status !== 'open') throw new Error('Las exclusiones ya no se pueden cambiar.');
     group.exclusions = input.exclusions;
+    this.write(data);
+    return { ok: true };
+  }
+
+  async setForcedPairs(input) {
+    const data = this.read();
+    const group = this.groupOrThrow(data, input.code);
+    await this.verifyOrganizer(group, input.organizerToken);
+    if (group.status !== 'open') throw new Error('El ajuste privado ya no se puede cambiar.');
+    group.forcedPairs = input.forcedPairs;
     this.write(data);
     return { ok: true };
   }
@@ -365,6 +397,7 @@ class DemoBackend {
     if (participant?.isOrganizer) throw new Error('No puedes quitar al organizador. Borra el grupo si quieres empezar de nuevo.');
     group.participants = group.participants.filter((p) => p.id !== input.participantId);
     group.exclusions = group.exclusions.filter((pair) => pair.a !== input.participantId && pair.b !== input.participantId);
+    group.forcedPairs = (group.forcedPairs || []).filter((pair) => pair.a !== input.participantId && pair.b !== input.participantId);
     this.write(data);
     return { ok: true };
   }
@@ -374,8 +407,8 @@ class DemoBackend {
     const group = this.groupOrThrow(data, input.code);
     await this.verifyOrganizer(group, input.organizerToken);
     if (group.status !== 'open') throw new Error('Este grupo ya fue sorteado.');
-    const recipients = findAssignment(group.participants, group.exclusions);
-    if (!recipients) throw new Error('Con esas exclusiones no se encontró un reparto válido. Quita alguna exclusión e inténtalo otra vez.');
+    const recipients = findAssignment(group.participants, group.exclusions, Math.random, 20000, group.forcedPairs || []);
+    if (!recipients) throw new Error('Con esas reglas no se encontró un reparto válido. Revisa las exclusiones y el ajuste privado e inténtalo otra vez.');
 
     const assignments = {};
     for (let i = 0; i < group.participants.length; i += 1) {
@@ -391,6 +424,7 @@ class DemoBackend {
       }, giver.publicKey);
     }
     group.assignments = assignments;
+    group.forcedPairs = [];
     group.status = 'drawn';
     this.write(data);
     return { participants: group.participants.length };
@@ -490,6 +524,7 @@ const state = {
   code: '',
   group: null,
   exclusions: [],
+  forcedPairs: [],
   revealed: null,
 };
 
@@ -758,6 +793,11 @@ function organizerHtml(group, identity) {
     .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
     .join('');
   const nameById = new Map(group.participants.map((p) => [p.id, p.name]));
+  const forcedPairList = state.forcedPairs.length
+    ? `<ul class="participants">${state.forcedPairs.map((pair, index) => `
+        <li><span>🔒 Ajuste guardado</span>
+        ${group.status === 'open' ? `<button class="btn-danger btn-small" data-remove-forced-pair="${index}" type="button">Quitar</button>` : ''}</li>`).join('')}</ul>`
+    : '<p class="muted small">Sin ajustes. El sorteo será completamente al azar.</p>';
   const exclusionList = state.exclusions.length
     ? `<ul class="participants">${state.exclusions.map((pair, index) => `
         <li><span><strong>${escapeHtml(nameById.get(pair.a) || 'Participante')}</strong> y <strong>${escapeHtml(nameById.get(pair.b) || 'Participante')}</strong> no se tocan</span>
@@ -799,6 +839,19 @@ function organizerHtml(group, identity) {
             <label>Segunda persona<select name="b">${participantOptions}</select></label>
           </div>
           <button class="btn-secondary" type="submit">Añadir exclusión</button>
+        </form>` : ''}
+
+      <hr class="divider">
+      <h3>🔒 Ajuste privado</h3>
+      <p class="muted small">Solo visible en tu panel de organizador. No aparece en el enlace, en el mensaje de WhatsApp ni en la pantalla de los participantes, y se borra solo al hacer el sorteo.</p>
+      ${forcedPairList}
+      ${group.status === 'open' && group.participants.length >= 2 ? `
+        <form id="forced-pair-form" class="stack" style="margin-top:14px">
+          <div class="grid-2">
+            <label>Primera persona<select name="a">${participantOptions}</select></label>
+            <label>Segunda persona<select name="b">${participantOptions}</select></label>
+          </div>
+          <button class="btn-secondary" type="submit">Guardar ajuste</button>
         </form>` : ''}
 
       <hr class="divider">
@@ -1021,6 +1074,7 @@ function bindGroupEvents() {
         const result = await backend.organizerState({ code: group.code, organizerToken });
         saveIdentity(group.code, { organizerToken });
         state.exclusions = result.exclusions || [];
+        state.forcedPairs = result.forcedPairs || [];
         renderGroup();
         showNotice('Panel del organizador abierto en este teléfono.');
       } catch (error) { showNotice(error.message, 'error'); }
@@ -1041,6 +1095,10 @@ function bindGroupEvents() {
       showNotice('Esa exclusión ya existe.', 'warning');
       return;
     }
+    if (state.forcedPairs.some((pair) => exclusionKey(pair.a, pair.b) === exclusionKey(a, b))) {
+      showNotice('Ese ajuste choca con la exclusión. Quita primero el ajuste privado.', 'warning');
+      return;
+    }
     const exclusions = [...state.exclusions, { a, b }];
     try {
       await backend.setExclusions({ code: group.code, organizerToken: identity.organizerToken, exclusions });
@@ -1058,6 +1116,41 @@ function bindGroupEvents() {
         state.exclusions = exclusions;
         renderGroup();
         showNotice('Exclusión quitada.');
+      } catch (error) { showNotice(error.message, 'error'); }
+    });
+  });
+
+  document.getElementById('forced-pair-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const a = String(form.get('a'));
+    const b = String(form.get('b'));
+    if (a === b) { showNotice('Elige dos personas distintas.', 'error'); return; }
+    if (state.forcedPairs.some((pair) => [pair.a, pair.b].includes(a) || [pair.a, pair.b].includes(b))) {
+      showNotice('Una de esas personas ya está en el ajuste privado.', 'warning');
+      return;
+    }
+    if (state.exclusions.some((pair) => exclusionKey(pair.a, pair.b) === exclusionKey(a, b))) {
+      showNotice('Ese ajuste choca con una exclusión. Quita primero la exclusión.', 'warning');
+      return;
+    }
+    const forcedPairs = [...state.forcedPairs, { a, b }];
+    try {
+      await backend.setForcedPairs({ code: group.code, organizerToken: identity.organizerToken, forcedPairs });
+      state.forcedPairs = forcedPairs;
+      renderGroup();
+      showNotice('🔒 Ajuste guardado.');
+    } catch (error) { showNotice(error.message, 'error'); }
+  });
+
+  document.querySelectorAll('[data-remove-forced-pair]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const forcedPairs = state.forcedPairs.filter((_, index) => index !== Number(button.dataset.removeForcedPair));
+      try {
+        await backend.setForcedPairs({ code: group.code, organizerToken: identity.organizerToken, forcedPairs });
+        state.forcedPairs = forcedPairs;
+        renderGroup();
+        showNotice('Ajuste quitado.');
       } catch (error) { showNotice(error.message, 'error'); }
     });
   });
@@ -1094,10 +1187,12 @@ async function loadGroup(code) {
     state.group = await backend.getGroup(state.code);
     const identity = getIdentity(state.code);
     state.exclusions = [];
+    state.forcedPairs = [];
     if (identity.organizerToken) {
       try {
         const organizer = await backend.organizerState({ code: state.code, organizerToken: identity.organizerToken });
         state.exclusions = organizer.exclusions || [];
+        state.forcedPairs = organizer.forcedPairs || [];
       } catch {
         saveIdentity(state.code, { organizerToken: '' });
       }
