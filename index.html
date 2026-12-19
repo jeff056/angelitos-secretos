@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#123524">
+  <meta name="description" content="Angelitos secretos por WhatsApp: cada quien descubre solo a quién le tocó regalar.">
+  <title>Angelitos secretos</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='46' fill='%23123524'/%3E%3Cpath d='M50 18l7 20 21 1-16 13 5 21-17-12-17 12 5-21-16-13 21-1z' fill='%23e8c66a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./config.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div class="hero-mark" aria-hidden="true">
+        <svg viewBox="0 0 100 100" role="img"><circle cx="50" cy="50" r="46"/><path d="M50 16l8 22 23 1-18 14 6 23-19-13-19 13 6-23-18-14 23-1z"/></svg>
+      </div>
+      <div>
+        <p class="eyebrow">Intercambio navideño</p>
+        <h1>Angelitos secretos</h1>
+        <p class="hero-copy">Un enlace para WhatsApp. Cada quien descubre solo a quién le tocó, ni siquiera quien organiza ve el reparto.</p>
+      </div>
+    </header>
+
+    <div id="demo-banner" class="banner banner-warning" hidden>
+      <strong>Modo de prueba local.</strong> Todavía no está conectado ni publicado, así que este enlace aún no sirve para enviarlo al grupo.
+    </div>
+    <div id="notice" class="banner" role="status" aria-live="polite" hidden></div>
+    <section id="app" aria-live="polite">
+      <div class="card center-card"><div class="spinner" aria-hidden="true"></div><p>Cargando…</p></div>
+    </section>
+
+    <footer class="footer">
+      <p>El reparto se guarda cifrado para cada participante. El panel del organizador nunca muestra quién le tocó a quién.</p>
+    </footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
